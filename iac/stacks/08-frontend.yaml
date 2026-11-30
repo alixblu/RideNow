@@ -31,6 +31,14 @@ Parameters:
     Default: alixblu/RideNow
     Description: GitHub repository (owner/name) allowed to assume the deploy role.
 
+  GithubSubjectPrefix:
+    Type: String
+    Default: ""
+    Description: >
+      Prefix of the OIDC "sub" claim GitHub sends for this repo. Leave blank to use
+      repo:<GithubRepo>. Repos that use GitHub's immutable subject format need the ID form,
+      for example repo:alixblu@151592925/RideNow@1379299485. Read it with:
+      gh api repos/<owner>/<repo>/actions/oidc/customization/sub
   GithubOidcProviderArn:
     Type: String
     Default: ""
@@ -40,6 +48,7 @@ Parameters:
 
 Conditions:
   CreateDeployRole: !Not [!Equals [!Ref GithubOidcProviderArn, ""]]
+  CustomSubjectPrefix: !Not [!Equals [!Ref GithubSubjectPrefix, ""]]
 
 Resources:
   # ---------------------------------------------------------------- storage
@@ -208,7 +217,10 @@ Resources:
               StringEquals:
                 token.actions.githubusercontent.com:aud: sts.amazonaws.com
                 # Only jobs that run in this GitHub Environment of this repo.
-                token.actions.githubusercontent.com:sub: !Sub repo:${GithubRepo}:environment:${Environment}
+                token.actions.githubusercontent.com:sub: !If
+                  - CustomSubjectPrefix
+                  - !Sub ${GithubSubjectPrefix}:environment:${Environment}
+                  - !Sub repo:${GithubRepo}:environment:${Environment}
       Policies:
         - PolicyName: publish-frontend
           PolicyDocument:

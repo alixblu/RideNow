@@ -40,7 +40,8 @@
     "Environment": "prod",
     "AlbDnsName": "",
     "GithubRepo": "alixblu/RideNow",
-    "GithubOidcProviderArn": ""
+    "GithubOidcProviderArn": "arn:aws:iam::873716897107:oidc-provider/token.actions.githubusercontent.com",
+    "GithubSubjectPrefix": "repo:alixblu@151592925/RideNow@1379299485"
   },
   "09-observability": {
     "Environment": "prod",

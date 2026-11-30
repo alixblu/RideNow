@@ -84,7 +84,10 @@ describe("App routing", () => {
 
     renderAt("/sign-in");
 
-    expect(await screen.findByRole("link", { name: /account/i }, { timeout: 5000 })).toBeInTheDocument();
+    // A driver with no profile yet lands on onboarding, the first screen of the driver home.
+    expect(
+      await screen.findByRole("heading", { name: /set up your driver profile/i }, { timeout: 5000 }),
+    ).toBeInTheDocument();
 
   });
 

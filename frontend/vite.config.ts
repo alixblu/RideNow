@@ -28,9 +28,11 @@ export default defineConfig(({ mode }) => {
       // pass in isolation. Raise the per-test/hook timeout for deterministic runs
       // (Req 1.5).
       testTimeout: 20000,
-      // Unit tests never reach a backend: the notification inbox (live by default)
-      // uses its in-memory mock under test.
-      env: { VITE_CLIENT_NOTIFICATION: "mock" },
+      // Unit tests never reach a backend. The notification inbox and the driver
+      // profile lookup (both live by default) use their in-memory mocks under test.
+      // Without the driver override, a test that renders /driver calls the real
+      // driver API, gets a network error and shows the error state.
+      env: { VITE_CLIENT_NOTIFICATION: "mock", VITE_CLIENT_DRIVER: "mock" },
       hookTimeout: 20000,
     },
   };
