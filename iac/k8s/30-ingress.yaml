@@ -14,6 +14,10 @@ metadata:
   name: ridenow
   namespace: ridenow
   annotations:
+    # Fixed ALB name. Without it the controller derives the name from the cluster,
+    # namespace and Ingress, so a rebuilt cluster asks for the same name as an ALB
+    # left over from the old cluster and fails with DuplicateLoadBalancerName.
+    alb.ingress.kubernetes.io/load-balancer-name: ridenow-prod-alb
     alb.ingress.kubernetes.io/scheme: internet-facing
     alb.ingress.kubernetes.io/target-type: ip
     alb.ingress.kubernetes.io/healthcheck-path: /actuator/health
