@@ -1,0 +1,1 @@
+{"apiVersion":"v1","kind":"List","items":[{"apiVersion":"autoscaling/v2","kind":"HorizontalPodAutoscaler","metadata":{"name":"user-service","namespace":"ridenow","uid":"u1","resourceVersion":"7"},"spec":{"minReplicas":2,"maxReplicas":4},"status":{"currentReplicas":2}}]}

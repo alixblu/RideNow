@@ -1,0 +1,103 @@
+# db-tools: helper Pod for the Migration_Backup / restore flow.
+#
+# postgres:17-alpine idling with sleep infinity so pg_dump, pg_restore and psql
+# can run inside the VPC via kubectl exec. Each service's DB host and credentials
+# are in prefixed environment variables (USER_DB_HOST, USER_DB_USER, ...).
+# Credentials come from the existing *-db-credentials Secrets (10-external-secrets.yaml).
+# Apply after 10-external-secrets.yaml; delete the Pod when the switch is done.
+#
+# Placeholders: <USER_DB_ENDPOINT> <DRIVER_DB_ENDPOINT> <TRIP_DB_ENDPOINT>
+#   <PAYMENT_DB_ENDPOINT> <MATCHING_DB_ENDPOINT> <NOTIFICATION_DB_ENDPOINT>
+apiVersion: v1
+kind: Pod
+metadata:
+  name: db-tools
+  namespace: ridenow
+  labels:
+    app: db-tools
+spec:
+  restartPolicy: Never
+  containers:
+    - name: db-tools
+      image: postgres:17-alpine
+      command: ["sleep", "infinity"]
+      resources:
+        requests:
+          cpu: 250m
+          memory: 512Mi
+        limits:
+          cpu: 250m
+          memory: 512Mi
+      env:
+        - name: USER_DB_HOST
+          value: "<USER_DB_ENDPOINT>"
+        - name: USER_DB_USER
+          valueFrom:
+            secretKeyRef:
+              name: user-db-credentials
+              key: username
+        - name: USER_DB_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: user-db-credentials
+              key: password
+        - name: DRIVER_DB_HOST
+          value: "<DRIVER_DB_ENDPOINT>"
+        - name: DRIVER_DB_USER
+          valueFrom:
+            secretKeyRef:
+              name: driver-db-credentials
+              key: username
+        - name: DRIVER_DB_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: driver-db-credentials
+              key: password
+        - name: TRIP_DB_HOST
+          value: "<TRIP_DB_ENDPOINT>"
+        - name: TRIP_DB_USER
+          valueFrom:
+            secretKeyRef:
+              name: trip-db-credentials
+              key: username
+        - name: TRIP_DB_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: trip-db-credentials
+              key: password
+        - name: PAYMENT_DB_HOST
+          value: "<PAYMENT_DB_ENDPOINT>"
+        - name: PAYMENT_DB_USER
+          valueFrom:
+            secretKeyRef:
+              name: payment-db-credentials
+              key: username
+        - name: PAYMENT_DB_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: payment-db-credentials
+              key: password
+        - name: MATCHING_DB_HOST
+          value: "<MATCHING_DB_ENDPOINT>"
+        - name: MATCHING_DB_USER
+          valueFrom:
+            secretKeyRef:
+              name: matching-db-credentials
+              key: username
+        - name: MATCHING_DB_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: matching-db-credentials
+              key: password
+        - name: NOTIFICATION_DB_HOST
+          value: "<NOTIFICATION_DB_ENDPOINT>"
+        - name: NOTIFICATION_DB_USER
+          valueFrom:
+            secretKeyRef:
+              name: notification-db-credentials
+              key: username
+        - name: NOTIFICATION_DB_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: notification-db-credentials
+              key: password

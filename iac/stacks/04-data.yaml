@@ -47,6 +47,30 @@ Parameters:
       always picks the latest available minor; pinning a specific minor (e.g.
       "17.4") breaks when AWS retires that minor from the available list.
 
+  DbTopology:
+    Type: String
+    AllowedValues: [per-service, shared]
+    Default: per-service
+    Description: per-service = six RDS instances (default); shared = one RDS
+      instance hosting six databases.
+
+  SharedDbInstanceClass:
+    Type: String
+    Default: db.t4g.micro
+    Description: Instance class of the shared RDS instance (DbTopology=shared).
+
+  SharedDbAllocatedStorage:
+    Type: Number
+    Default: 20
+    Description: Allocated storage in GiB of the shared RDS instance.
+
+Conditions:
+  PerServiceOn: !Equals [!Ref DbTopology, per-service]
+  SharedOn: !Equals [!Ref DbTopology, shared]
+  SharedSingleAz: !And
+    - !Equals [!Ref DbTopology, shared]
+    - !Equals [!Ref MultiAz, "false"]
+
 Resources:
   # ---- Shared subnet group (private subnets from the network stack) --------
   DbSubnetGroup:
@@ -86,6 +110,7 @@ Resources:
   # ---- user-service database ----------------------------------------------
   UserDb:
     Type: AWS::RDS::DBInstance
+    Condition: PerServiceOn
     DeletionPolicy: Snapshot
     UpdateReplacePolicy: Snapshot
     Properties:
@@ -120,6 +145,7 @@ Resources:
   # ---- driver-service database --------------------------------------------
   DriverDb:
     Type: AWS::RDS::DBInstance
+    Condition: PerServiceOn
     DeletionPolicy: Snapshot
     UpdateReplacePolicy: Snapshot
     Properties:
@@ -153,6 +179,7 @@ Resources:
   # ---- trip-service database ----------------------------------------------
   TripDb:
     Type: AWS::RDS::DBInstance
+    Condition: PerServiceOn
     DeletionPolicy: Snapshot
     UpdateReplacePolicy: Snapshot
     Properties:
@@ -186,6 +213,7 @@ Resources:
   # ---- payment-service database -------------------------------------------
   PaymentDb:
     Type: AWS::RDS::DBInstance
+    Condition: PerServiceOn
     DeletionPolicy: Snapshot
     UpdateReplacePolicy: Snapshot
     Properties:
@@ -219,6 +247,7 @@ Resources:
   # ---- matching-service database ------------------------------------------
   MatchingDb:
     Type: AWS::RDS::DBInstance
+    Condition: PerServiceOn
     DeletionPolicy: Snapshot
     UpdateReplacePolicy: Snapshot
     Properties:
@@ -252,6 +281,7 @@ Resources:
   # ---- notification-worker database ---------------------------------------
   NotificationDb:
     Type: AWS::RDS::DBInstance
+    Condition: PerServiceOn
     DeletionPolicy: Snapshot
     UpdateReplacePolicy: Snapshot
     Properties:
@@ -282,57 +312,201 @@ Resources:
         - Key: Service
           Value: notification-worker
 
+  # ---- shared database instance (DbTopology=shared) -------------------------
+  SharedDb:
+    Type: AWS::RDS::DBInstance
+    Condition: SharedOn
+    DeletionPolicy: Snapshot
+    UpdateReplacePolicy: Snapshot
+    Properties:
+      DBInstanceIdentifier: !Sub "ridenow-${Environment}-shared-db"
+      Engine: postgres
+      EngineVersion: !Ref EngineVersion
+      DBInstanceClass: !Ref SharedDbInstanceClass
+      AllocatedStorage: !Ref SharedDbAllocatedStorage
+      StorageType: gp3
+      StorageEncrypted: true
+      KmsKeyId: !Ref DbKmsKey
+      MultiAZ: !Ref MultiAz
+      # Pinned to the first AZ (Primary_AZ). RDS rejects an explicit AZ with
+      # Multi-AZ, so it is only set when MultiAz is false.
+      AvailabilityZone: !If
+        - SharedSingleAz
+        - !Select [0, !GetAZs ""]
+        - !Ref AWS::NoValue
+      MasterUsername: ridenow_admin
+      ManageMasterUserPassword: true
+      MasterUserSecret:
+        KmsKeyId: !Ref DbKmsKey
+      DBSubnetGroupName: !Ref DbSubnetGroup
+      VPCSecurityGroups:
+        - !ImportValue
+          Fn::Sub: "ridenow-${Environment}-network-DbSecurityGroupId"
+      PubliclyAccessible: false
+      BackupRetentionPeriod: !Ref BackupRetentionDays
+      DeletionProtection: !Ref DeletionProtection
+      Tags:
+        - Key: Name
+          Value: !Sub "ridenow-${Environment}-shared-db"
+
+  # ---- per-service credentials (consumed by the bootstrap Job / services) ---
+  UserSvcSecret:
+    Type: AWS::SecretsManager::Secret
+    Condition: SharedOn
+    Properties:
+      Name: !Sub
+        - "ridenow-${Environment}-db-user-${StackUuid}"
+        - StackUuid: !Select [2, !Split ["/", !Ref "AWS::StackId"]]
+      Description: !Sub "ridenow-${Environment} user database credentials"
+      KmsKeyId: !Ref DbKmsKey
+      GenerateSecretString:
+        SecretStringTemplate: '{"username":"app_user"}'
+        GenerateStringKey: password
+        PasswordLength: 32
+        ExcludePunctuation: true
+
+  DriverSvcSecret:
+    Type: AWS::SecretsManager::Secret
+    Condition: SharedOn
+    Properties:
+      Name: !Sub
+        - "ridenow-${Environment}-db-driver-${StackUuid}"
+        - StackUuid: !Select [2, !Split ["/", !Ref "AWS::StackId"]]
+      Description: !Sub "ridenow-${Environment} driver database credentials"
+      KmsKeyId: !Ref DbKmsKey
+      GenerateSecretString:
+        SecretStringTemplate: '{"username":"driver"}'
+        GenerateStringKey: password
+        PasswordLength: 32
+        ExcludePunctuation: true
+
+  TripSvcSecret:
+    Type: AWS::SecretsManager::Secret
+    Condition: SharedOn
+    Properties:
+      Name: !Sub
+        - "ridenow-${Environment}-db-trip-${StackUuid}"
+        - StackUuid: !Select [2, !Split ["/", !Ref "AWS::StackId"]]
+      Description: !Sub "ridenow-${Environment} trip database credentials"
+      KmsKeyId: !Ref DbKmsKey
+      GenerateSecretString:
+        SecretStringTemplate: '{"username":"trip"}'
+        GenerateStringKey: password
+        PasswordLength: 32
+        ExcludePunctuation: true
+
+  PaymentSvcSecret:
+    Type: AWS::SecretsManager::Secret
+    Condition: SharedOn
+    Properties:
+      Name: !Sub
+        - "ridenow-${Environment}-db-payment-${StackUuid}"
+        - StackUuid: !Select [2, !Split ["/", !Ref "AWS::StackId"]]
+      Description: !Sub "ridenow-${Environment} payment database credentials"
+      KmsKeyId: !Ref DbKmsKey
+      GenerateSecretString:
+        SecretStringTemplate: '{"username":"payment"}'
+        GenerateStringKey: password
+        PasswordLength: 32
+        ExcludePunctuation: true
+
+  MatchingSvcSecret:
+    Type: AWS::SecretsManager::Secret
+    Condition: SharedOn
+    Properties:
+      Name: !Sub
+        - "ridenow-${Environment}-db-matching-${StackUuid}"
+        - StackUuid: !Select [2, !Split ["/", !Ref "AWS::StackId"]]
+      Description: !Sub "ridenow-${Environment} matching database credentials"
+      KmsKeyId: !Ref DbKmsKey
+      GenerateSecretString:
+        SecretStringTemplate: '{"username":"matching"}'
+        GenerateStringKey: password
+        PasswordLength: 32
+        ExcludePunctuation: true
+
+  NotificationSvcSecret:
+    Type: AWS::SecretsManager::Secret
+    Condition: SharedOn
+    Properties:
+      Name: !Sub
+        - "ridenow-${Environment}-db-notification-${StackUuid}"
+        - StackUuid: !Select [2, !Split ["/", !Ref "AWS::StackId"]]
+      Description: !Sub "ridenow-${Environment} notification database credentials"
+      KmsKeyId: !Ref DbKmsKey
+      GenerateSecretString:
+        SecretStringTemplate: '{"username":"notification"}'
+        GenerateStringKey: password
+        PasswordLength: 32
+        ExcludePunctuation: true
+
 Outputs:
   UserDbEndpoint:
-    Value: !GetAtt UserDb.Endpoint.Address
+    Value: !If [PerServiceOn, !GetAtt UserDb.Endpoint.Address, !GetAtt SharedDb.Endpoint.Address]
     Export:
       Name: !Sub "ridenow-${Environment}-data-UserDbEndpoint"
   UserDbSecretArn:
-    Value: !GetAtt UserDb.MasterUserSecret.SecretArn
+    Value: !If [PerServiceOn, !GetAtt UserDb.MasterUserSecret.SecretArn, !Ref UserSvcSecret]
     Export:
       Name: !Sub "ridenow-${Environment}-data-UserDbSecretArn"
 
   DriverDbEndpoint:
-    Value: !GetAtt DriverDb.Endpoint.Address
+    Value: !If [PerServiceOn, !GetAtt DriverDb.Endpoint.Address, !GetAtt SharedDb.Endpoint.Address]
     Export:
       Name: !Sub "ridenow-${Environment}-data-DriverDbEndpoint"
   DriverDbSecretArn:
-    Value: !GetAtt DriverDb.MasterUserSecret.SecretArn
+    Value: !If [PerServiceOn, !GetAtt DriverDb.MasterUserSecret.SecretArn, !Ref DriverSvcSecret]
     Export:
       Name: !Sub "ridenow-${Environment}-data-DriverDbSecretArn"
 
   TripDbEndpoint:
-    Value: !GetAtt TripDb.Endpoint.Address
+    Value: !If [PerServiceOn, !GetAtt TripDb.Endpoint.Address, !GetAtt SharedDb.Endpoint.Address]
     Export:
       Name: !Sub "ridenow-${Environment}-data-TripDbEndpoint"
   TripDbSecretArn:
-    Value: !GetAtt TripDb.MasterUserSecret.SecretArn
+    Value: !If [PerServiceOn, !GetAtt TripDb.MasterUserSecret.SecretArn, !Ref TripSvcSecret]
     Export:
       Name: !Sub "ridenow-${Environment}-data-TripDbSecretArn"
 
   PaymentDbEndpoint:
-    Value: !GetAtt PaymentDb.Endpoint.Address
+    Value: !If [PerServiceOn, !GetAtt PaymentDb.Endpoint.Address, !GetAtt SharedDb.Endpoint.Address]
     Export:
       Name: !Sub "ridenow-${Environment}-data-PaymentDbEndpoint"
   PaymentDbSecretArn:
-    Value: !GetAtt PaymentDb.MasterUserSecret.SecretArn
+    Value: !If [PerServiceOn, !GetAtt PaymentDb.MasterUserSecret.SecretArn, !Ref PaymentSvcSecret]
     Export:
       Name: !Sub "ridenow-${Environment}-data-PaymentDbSecretArn"
 
   MatchingDbEndpoint:
-    Value: !GetAtt MatchingDb.Endpoint.Address
+    Value: !If [PerServiceOn, !GetAtt MatchingDb.Endpoint.Address, !GetAtt SharedDb.Endpoint.Address]
     Export:
       Name: !Sub "ridenow-${Environment}-data-MatchingDbEndpoint"
   MatchingDbSecretArn:
-    Value: !GetAtt MatchingDb.MasterUserSecret.SecretArn
+    Value: !If [PerServiceOn, !GetAtt MatchingDb.MasterUserSecret.SecretArn, !Ref MatchingSvcSecret]
     Export:
       Name: !Sub "ridenow-${Environment}-data-MatchingDbSecretArn"
 
   NotificationDbEndpoint:
-    Value: !GetAtt NotificationDb.Endpoint.Address
+    Value: !If [PerServiceOn, !GetAtt NotificationDb.Endpoint.Address, !GetAtt SharedDb.Endpoint.Address]
     Export:
       Name: !Sub "ridenow-${Environment}-data-NotificationDbEndpoint"
   NotificationDbSecretArn:
-    Value: !GetAtt NotificationDb.MasterUserSecret.SecretArn
+    Value: !If [PerServiceOn, !GetAtt NotificationDb.MasterUserSecret.SecretArn, !Ref NotificationSvcSecret]
     Export:
       Name: !Sub "ridenow-${Environment}-data-NotificationDbSecretArn"
+
+  SharedDbEndpoint:
+    Condition: SharedOn
+    Value: !GetAtt SharedDb.Endpoint.Address
+    Export:
+      Name: !Sub "ridenow-${Environment}-data-SharedDbEndpoint"
+  SharedDbMasterSecretArn:
+    Condition: SharedOn
+    Value: !GetAtt SharedDb.MasterUserSecret.SecretArn
+    Export:
+      Name: !Sub "ridenow-${Environment}-data-SharedDbMasterSecretArn"
+  SharedDbIdentifier:
+    Condition: SharedOn
+    Value: !Ref SharedDb
+    Export:
+      Name: !Sub "ridenow-${Environment}-data-SharedDbIdentifier"

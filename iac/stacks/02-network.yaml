@@ -19,6 +19,18 @@ Parameters:
     Default: 10.30.0.0/16
     Description: CIDR block for the VPC.
 
+  NatMode:
+    Type: String
+    Default: per-az
+    AllowedValues: [per-az, single]
+    Description: per-az = one NAT gateway per AZ; single = one shared NAT gateway.
+
+# ---------------------------------------------------------------------------
+# Conditions
+# ---------------------------------------------------------------------------
+Conditions:
+  TwoNats: !Equals [!Ref NatMode, per-az]
+
 # ---------------------------------------------------------------------------
 # Resources
 # ---------------------------------------------------------------------------
@@ -158,6 +170,7 @@ Resources:
 
   NatEip2:
     Type: AWS::EC2::EIP
+    Condition: TwoNats
     DependsOn: VpcGatewayAttachment
     Properties:
       Domain: vpc
@@ -167,6 +180,7 @@ Resources:
 
   NatGateway2:
     Type: AWS::EC2::NatGateway
+    Condition: TwoNats
     Properties:
       AllocationId: !GetAtt NatEip2.AllocationId
       SubnetId: !Ref PublicSubnet2
@@ -210,7 +224,7 @@ Resources:
       RouteTableId: !Ref PrivateRouteTable2
       DestinationCidrBlock: 0.0.0.0/0
       # Per-AZ NAT for resilience: AZ2 private subnet egresses via its own NAT.
-      NatGatewayId: !Ref NatGateway2
+      NatGatewayId: !If [TwoNats, !Ref NatGateway2, !Ref NatGateway1]
 
   PrivateSubnet2RouteAssoc:
     Type: AWS::EC2::SubnetRouteTableAssociation
@@ -295,6 +309,12 @@ Outputs:
     Value: !Join [",", [!Ref PrivateSubnet1, !Ref PrivateSubnet2]]
     Export:
       Name: !Sub "ridenow-${Environment}-network-PrivateSubnetIds"
+
+  PrimaryPrivateSubnetId:
+    Description: Private subnet in the primary AZ (single-AZ workloads).
+    Value: !Ref PrivateSubnet1
+    Export:
+      Name: !Sub "ridenow-${Environment}-network-PrimaryPrivateSubnetId"
 
   # Exported under the historical NodeSecurityGroupId name so existing importers
   # (messaging 05, cluster 06) keep working; it now points at the cluster SG.

@@ -1,0 +1,249 @@
+# One-shot database bootstrap for the shared-DB topology (Low-Cost Profile).
+# Creates, for each service, the role, the database and the grants on the
+# single shared RDS instance, and creates any extensions listed in the
+# optional ConfigMap `db-extensions`. Safe to run again: every step is
+# idempotent.
+#
+# Applied only when DbTopology is "shared". deploy-and-test.sh deletes any
+# previous Job of the same name, applies this file and waits for completion.
+#
+# Placeholders (substituted by deploy-and-test.sh):
+#   <SHARED_DB_ENDPOINT>       host of ridenow-<ENV>-shared-db
+#   <SHARED_MASTER_SECRET_ARN> ARN of the shared instance master secret
+#   <REGION>                   ap-southeast-1
+#
+# The six *-db-credentials Secrets come from 10-external-secrets.yaml. In the
+# shared topology their ARNs point at the per-service secrets.
+#
+# db-extensions format (one entry per line, "<database> <extension>"):
+#   trip_service postgis
+#   user_service pg_trgm
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: shared-db-master
+  namespace: ridenow
+spec:
+  refreshInterval: 1h
+  secretStoreRef:
+    name: ridenow-secrets
+    kind: ClusterSecretStore
+  target:
+    name: shared-db-master
+  data:
+    - secretKey: username
+      remoteRef:
+        key: <SHARED_MASTER_SECRET_ARN>
+        property: username
+    - secretKey: password
+      remoteRef:
+        key: <SHARED_MASTER_SECRET_ARN>
+        property: password
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: db-bootstrap-script
+  namespace: ridenow
+data:
+  bootstrap.sh: |
+    #!/bin/sh
+    # Passwords reach SQL only through psql -v variables quoted with :'pw'.
+    # No set -x, no echo of values, and psql runs without -e or -a.
+    set -eu
+    export PGSSLMODE=require
+    export PGCONNECT_TIMEOUT=10
+    # PGHOST, PGPORT, PGUSER, PGPASSWORD and PGDATABASE come from the Job env.
+
+    echo "Waiting for the shared database"
+    i=0
+    until pg_isready -q -d "$PGDATABASE"; do
+      i=$((i + 1))
+      if [ "$i" -ge 60 ]; then echo "Database not reachable" >&2; exit 1; fi
+      sleep 5
+    done
+
+    bootstrap_service() {
+      svc="$1"; db="$2"; role="$3"; pw="$4"
+      if [ -z "$role" ] || [ -z "$pw" ]; then
+        echo "Missing credentials for $svc" >&2
+        exit 1
+      fi
+      echo "Bootstrapping $svc (database $db)"
+      psql -X -q -v ON_ERROR_STOP=1 -v role="$role" -v pw="$pw" -v db="$db" -d "$PGDATABASE" -f - <<'SQL'
+    -- 1. role: create when absent, always set the password
+    SELECT format('CREATE ROLE %I LOGIN', :'role')
+     WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'role') \gexec
+    SELECT format('ALTER ROLE %I WITH LOGIN PASSWORD %L', :'role', :'pw') \gexec
+    -- 2. RDS needs the master user to be a member of the owner role
+    SELECT format('GRANT %I TO %I', :'role', current_user)
+     WHERE NOT pg_has_role(current_user, :'role', 'MEMBER') \gexec
+    -- 3. database owned by the role, created when absent
+    SELECT format('CREATE DATABASE %I OWNER %I', :'db', :'role')
+     WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = :'db') \gexec
+    -- 4. only the owner may connect
+    SELECT format('REVOKE CONNECT ON DATABASE %I FROM PUBLIC', :'db') \gexec
+    SELECT format('GRANT CONNECT ON DATABASE %I TO %I', :'db', :'role') \gexec
+    SQL
+    }
+
+    while read -r svc db; do
+      case "$svc" in
+        USER)         bootstrap_service user         "$db" "$USER_DB_USER"         "$USER_DB_PASSWORD" ;;
+        DRIVER)       bootstrap_service driver       "$db" "$DRIVER_DB_USER"       "$DRIVER_DB_PASSWORD" ;;
+        TRIP)         bootstrap_service trip         "$db" "$TRIP_DB_USER"         "$TRIP_DB_PASSWORD" ;;
+        PAYMENT)      bootstrap_service payment      "$db" "$PAYMENT_DB_USER"      "$PAYMENT_DB_PASSWORD" ;;
+        MATCHING)     bootstrap_service matching     "$db" "$MATCHING_DB_USER"     "$MATCHING_DB_PASSWORD" ;;
+        NOTIFICATION) bootstrap_service notification "$db" "$NOTIFICATION_DB_USER" "$NOTIFICATION_DB_PASSWORD" ;;
+      esac
+    done <<'LIST'
+      USER user_service
+      DRIVER driver_service
+      TRIP trip_service
+      PAYMENT payment_service
+      MATCHING matching_service
+      NOTIFICATION notification_service
+    LIST
+
+    # Extensions recorded in the Migration_Backup manifest, created as the
+    # master user inside each database. The ConfigMap is optional.
+    if [ -f /etc/db-extensions/extensions ]; then
+      while read -r db ext _; do
+        [ -n "$db" ] || continue
+        case "$db$ext" in
+          *[!A-Za-z0-9_-]*) echo "Skipping invalid extension entry" >&2; continue ;;
+        esac
+        [ -n "$ext" ] || continue
+        echo "Extension $ext in $db"
+        psql -X -q -v ON_ERROR_STOP=1 -v ext="$ext" -d "$db" -f - <<'SQL'
+    SELECT format('CREATE EXTENSION IF NOT EXISTS %I', :'ext') \gexec
+    SQL
+      done < /etc/db-extensions/extensions
+    fi
+    echo "Bootstrap complete"
+---
+# Optional. Absent on a fresh deploy; the switch script creates it from the
+# Migration_Backup manifest. Kept empty here so a plain apply is harmless.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: db-extensions
+  namespace: ridenow
+data:
+  extensions: ""
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: db-bootstrap
+  namespace: ridenow
+spec:
+  backoffLimit: 3
+  ttlSecondsAfterFinished: 600
+  template:
+    metadata:
+      labels:
+        app: db-bootstrap
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: bootstrap
+          image: postgres:17-alpine
+          command: ["/bin/sh", "/scripts/bootstrap.sh"]
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 100m
+              memory: 128Mi
+          env:
+            - name: PGHOST
+              value: "<SHARED_DB_ENDPOINT>"
+            - name: PGPORT
+              value: "5432"
+            - name: PGDATABASE
+              value: postgres
+            - name: PGUSER
+              valueFrom:
+                secretKeyRef:
+                  name: shared-db-master
+                  key: username
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: shared-db-master
+                  key: password
+            - name: USER_DB_USER
+              valueFrom:
+                secretKeyRef:
+                  name: user-db-credentials
+                  key: username
+            - name: USER_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: user-db-credentials
+                  key: password
+            - name: DRIVER_DB_USER
+              valueFrom:
+                secretKeyRef:
+                  name: driver-db-credentials
+                  key: username
+            - name: DRIVER_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: driver-db-credentials
+                  key: password
+            - name: TRIP_DB_USER
+              valueFrom:
+                secretKeyRef:
+                  name: trip-db-credentials
+                  key: username
+            - name: TRIP_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: trip-db-credentials
+                  key: password
+            - name: PAYMENT_DB_USER
+              valueFrom:
+                secretKeyRef:
+                  name: payment-db-credentials
+                  key: username
+            - name: PAYMENT_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: payment-db-credentials
+                  key: password
+            - name: MATCHING_DB_USER
+              valueFrom:
+                secretKeyRef:
+                  name: matching-db-credentials
+                  key: username
+            - name: MATCHING_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: matching-db-credentials
+                  key: password
+            - name: NOTIFICATION_DB_USER
+              valueFrom:
+                secretKeyRef:
+                  name: notification-db-credentials
+                  key: username
+            - name: NOTIFICATION_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: notification-db-credentials
+                  key: password
+          volumeMounts:
+            - name: script
+              mountPath: /scripts
+            - name: extensions
+              mountPath: /etc/db-extensions
+      volumes:
+        - name: script
+          configMap:
+            name: db-bootstrap-script
+        - name: extensions
+          configMap:
+            name: db-extensions
+            optional: true

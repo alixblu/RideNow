@@ -31,6 +31,8 @@ Creates the prod VPC (`10.30.0.0/16`) with 2 public and 2 private subnets, an in
 | `DbSecurityGroup` | `AWS::EC2::SecurityGroup` | `ridenow-prod-db-sg` |
 | `DbIngressFromCluster` | `AWS::EC2::SecurityGroupIngress` | rule on `ridenow-prod-db-sg` |
 
+The template has a `NatMode` parameter (`per-az` by default, which is what `prod.json` uses and what this guide builds). With `single`, `NatEip2` and `NatGateway2` are not created and `PrivateDefaultRoute2` points at `ridenow-prod-nat-1`. That is the low-cost profile, described in `guides/low-cost-profile.md`.
+
 ## Depends on
 
 No other guide has to be finished first. The template has no `Fn::ImportValue` entries. Check these two values before you start:
@@ -261,7 +263,7 @@ Add the self-referencing rule:
 Add no CIDR inbound rule.
 ## Values to record
 
-The template exports six values. Without CloudFormation, you read each one from the console.
+The template exports seven values. Without CloudFormation, you read each one from the console.
 
 | Template output | Output_Equivalent | Used by |
 |---|---|---|
@@ -269,6 +271,7 @@ The template exports six values. Without CloudFormation, you read each one from 
 | `VpcCidr` | `10.30.0.0/16` (the value you entered in step 1) | reference only |
 | `PublicSubnetIds` | Subnets `ridenow-prod-public-1` and `ridenow-prod-public-2`, **Subnet ID** column | the ALB created by the Ingress (it uses the public subnets by tag) |
 | `PrivateSubnetIds` | Subnets `ridenow-prod-private-1` and `ridenow-prod-private-2`, **Subnet ID** column | `04-data.md` (DB subnet group), `05-messaging.md` (Redis subnet group), `06-eks-cluster.md` (cluster and the three Fargate profiles) |
+| `PrimaryPrivateSubnetId` | Subnet `ridenow-prod-private-1`, **Subnet ID** column | `06-eks-cluster.md` (the three Fargate profiles when `WorkloadAzMode=primary`, the low-cost profile) |
 | `NodeSecurityGroupId` | Security group `ridenow-prod-cluster-sg`, **Security group ID** (`sg-...`) | `05-messaging.md` (Redis ingress source), `06-eks-cluster.md` (cluster security group) |
 | `DbSecurityGroupId` | Security group `ridenow-prod-db-sg`, **Security group ID** (`sg-...`) | `04-data.md` (the six RDS instances), `07-eks-addons.md` (ingress rule from the EKS cluster security group), the per-pod security groups |
 

@@ -15,6 +15,15 @@ You create one KMS key, one DB subnet group and six encrypted PostgreSQL RDS ins
 | `PaymentDb` | RDS DB instance | `ridenow-prod-payment-db` |
 | `MatchingDb` | RDS DB instance | `ridenow-prod-matching-db` |
 | `NotificationDb` | RDS DB instance | `ridenow-prod-notification-db` |
+| `SharedDb` | RDS DB instance (only when `DbTopology=shared`) | `ridenow-prod-shared-db` |
+| `UserSvcSecret` | Secrets Manager secret (only when `DbTopology=shared`) | `ridenow-prod-db-user-<stack uuid>` |
+| `DriverSvcSecret` | Secrets Manager secret (only when `DbTopology=shared`) | `ridenow-prod-db-driver-<stack uuid>` |
+| `TripSvcSecret` | Secrets Manager secret (only when `DbTopology=shared`) | `ridenow-prod-db-trip-<stack uuid>` |
+| `PaymentSvcSecret` | Secrets Manager secret (only when `DbTopology=shared`) | `ridenow-prod-db-payment-<stack uuid>` |
+| `MatchingSvcSecret` | Secrets Manager secret (only when `DbTopology=shared`) | `ridenow-prod-db-matching-<stack uuid>` |
+| `NotificationSvcSecret` | Secrets Manager secret (only when `DbTopology=shared`) | `ridenow-prod-db-notification-<stack uuid>` |
+
+The template has a `DbTopology` parameter (default `per-service`, which is what `prod.json` uses and what this guide builds). The six `*Db` instances exist only for `per-service`. `SharedDb` and the six `*SvcSecret` secrets exist only for `shared` (one instance `ridenow-prod-shared-db` with six databases; sized by `SharedDbInstanceClass` and `SharedDbAllocatedStorage`). The shared topology is the low-cost profile, described in `guides/low-cost-profile.md`; this guide does not build it by hand.
 
 ## Depends on
 
@@ -520,6 +529,9 @@ Copy these twelve values once all six instances show `Available`. Open **RDS -> 
 | `MatchingDbSecretArn` | master secret ARN of `ridenow-prod-matching-db` | `ridenow-prod-matching-db` -> Configuration -> Master Credentials ARN | `07-eks-addons.md` |
 | `NotificationDbEndpoint` | endpoint of `ridenow-prod-notification-db` | `ridenow-prod-notification-db` -> Connectivity & security -> Endpoint | `07-eks-addons.md` |
 | `NotificationDbSecretArn` | master secret ARN of `ridenow-prod-notification-db` | `ridenow-prod-notification-db` -> Configuration -> Master Credentials ARN | `07-eks-addons.md` |
+| `SharedDbEndpoint` | only with `DbTopology=shared`: endpoint of `ridenow-prod-shared-db` | `ridenow-prod-shared-db` -> Connectivity & security -> Endpoint | the database bootstrap Job (shared topology only) |
+| `SharedDbMasterSecretArn` | only with `DbTopology=shared`: master secret ARN of `ridenow-prod-shared-db` | `ridenow-prod-shared-db` -> Configuration -> Master Credentials ARN | the database bootstrap Job (shared topology only) |
+| `SharedDbIdentifier` | only with `DbTopology=shared`: `ridenow-prod-shared-db` | RDS -> Databases, **DB identifier** column | reference only |
 
 ## Post-Deploy
 

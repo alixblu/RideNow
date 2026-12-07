@@ -49,6 +49,14 @@ Parameters:
     Default: "user,driver,trip,payment,matching,notification"
     Description: Services whose RDS instance ridenow-<env>-<service>-db gets alarms.
 
+  DbTopology:
+    Type: String
+    AllowedValues: [per-service, shared]
+    Default: per-service
+    Description: >
+      Same value as stack 04. per-service alarms the six ridenow-<env>-<service>-db
+      instances; shared alarms ridenow-<env>-shared-db.
+
   DbCpuThresholdPercent:
     Type: Number
     Default: 80
@@ -82,6 +90,8 @@ Conditions:
   RedisOn: !Equals [!Ref EnableRedis, "true"]
   AlbOn: !Not [!Equals [!Ref AlbFullName, ""]]
   EmailOn: !Not [!Equals [!Ref AlarmEmail, ""]]
+  PerServiceOn: !Equals [!Ref DbTopology, "per-service"]
+  SharedOn: !Equals [!Ref DbTopology, "shared"]
 
 Resources:
   # ---- Logs: pod log group + saved queries ----------------------------------
@@ -247,6 +257,7 @@ Resources:
     - !Ref DbServices
     - "DbCpuAlarm${Svc}":
         Type: AWS::CloudWatch::Alarm
+        Condition: PerServiceOn
         Properties:
           AlarmName: !Sub "ridenow-${Environment}-${Svc}-db-cpu"
           AlarmDescription: !Sub "CPU of ridenow-${Environment}-${Svc}-db is above the threshold."
@@ -270,6 +281,7 @@ Resources:
     - !Ref DbServices
     - "DbFreeStorageAlarm${Svc}":
         Type: AWS::CloudWatch::Alarm
+        Condition: PerServiceOn
         Properties:
           AlarmName: !Sub "ridenow-${Environment}-${Svc}-db-free-storage"
           AlarmDescription: !Sub "Free storage of ridenow-${Environment}-${Svc}-db is below the threshold."
@@ -287,6 +299,49 @@ Resources:
             - !Ref AlarmTopic
           OKActions:
             - !Ref AlarmTopic
+
+  # Shared topology (DbTopology=shared): one instance, same thresholds.
+  SharedDbCpuAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Condition: SharedOn
+    Properties:
+      AlarmName: !Sub "ridenow-${Environment}-shared-db-cpu"
+      AlarmDescription: !Sub "CPU of ridenow-${Environment}-shared-db is above the threshold."
+      Namespace: AWS/RDS
+      MetricName: CPUUtilization
+      Dimensions:
+        - Name: DBInstanceIdentifier
+          Value: !Sub "ridenow-${Environment}-shared-db"
+      Statistic: Average
+      Period: 300
+      EvaluationPeriods: 3
+      Threshold: !Ref DbCpuThresholdPercent
+      ComparisonOperator: GreaterThanThreshold
+      AlarmActions:
+        - !Ref AlarmTopic
+      OKActions:
+        - !Ref AlarmTopic
+
+  SharedDbFreeStorageAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Condition: SharedOn
+    Properties:
+      AlarmName: !Sub "ridenow-${Environment}-shared-db-free-storage"
+      AlarmDescription: !Sub "Free storage of ridenow-${Environment}-shared-db is below the threshold."
+      Namespace: AWS/RDS
+      MetricName: FreeStorageSpace
+      Dimensions:
+        - Name: DBInstanceIdentifier
+          Value: !Sub "ridenow-${Environment}-shared-db"
+      Statistic: Average
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: !Ref DbFreeStorageThresholdBytes
+      ComparisonOperator: LessThanThreshold
+      AlarmActions:
+        - !Ref AlarmTopic
+      OKActions:
+        - !Ref AlarmTopic
 
   # ---- Alarms: Valkey -------------------------------------------------------
   # The replication group has two nodes (-001, -002). Metrics are per node
@@ -373,26 +428,39 @@ Resources:
         - |
           {"widgets":[
           {"type":"alarm","x":0,"y":0,"width":24,"height":4,"properties":{"title":"Alarm status","alarms":[
-          "${P}-user-db-cpu","${P}-user-db-free-storage",
-          "${P}-driver-db-cpu","${P}-driver-db-free-storage",
-          "${P}-trip-db-cpu","${P}-trip-db-free-storage",
-          "${P}-payment-db-cpu","${P}-payment-db-free-storage",
-          "${P}-matching-db-cpu","${P}-matching-db-free-storage",
-          "${P}-notification-db-cpu","${P}-notification-db-free-storage"
+          ${AlarmDb}
           ${AlarmMessaging}${AlarmRedis}${AlarmAlb}]}},
           ${WidgetMessaging}
-          {"type":"metric","x":0,"y":10,"width":12,"height":6,"properties":{"title":"RDS CPUUtilization","view":"timeSeries","region":"${AWS::Region}","stat":"Average","period":300,"metrics":[
-          ["AWS/RDS","CPUUtilization","DBInstanceIdentifier","ridenow-${Environment}-user-db",{"label":"user"}],
-          ["AWS/RDS","CPUUtilization","DBInstanceIdentifier","ridenow-${Environment}-driver-db",{"label":"driver"}],
-          ["AWS/RDS","CPUUtilization","DBInstanceIdentifier","ridenow-${Environment}-trip-db",{"label":"trip"}],
-          ["AWS/RDS","CPUUtilization","DBInstanceIdentifier","ridenow-${Environment}-payment-db",{"label":"payment"}],
-          ["AWS/RDS","CPUUtilization","DBInstanceIdentifier","ridenow-${Environment}-matching-db",{"label":"matching"}],
-          ["AWS/RDS","CPUUtilization","DBInstanceIdentifier","ridenow-${Environment}-notification-db",{"label":"notification"}]]}},
+          ${WidgetDb}
           ${WidgetRedis}
           ${WidgetAlb}
           {"type":"log","x":0,"y":22,"width":24,"height":6,"properties":{"title":"ERROR count per service","region":"${AWS::Region}","view":"timeSeries","stacked":false,"query":"SOURCE '${PodLogGroup}' | fields @timestamp, kubernetes.container_name as service | filter log like / ERROR / | stats count(*) as errors by bin(5m), service"}}
           ]}
         - P: !Sub "arn:aws:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:ridenow-${Environment}"
+          AlarmDb: !If
+            - PerServiceOn
+            - !Sub |
+              "arn:aws:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:ridenow-${Environment}-user-db-cpu","arn:aws:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:ridenow-${Environment}-user-db-free-storage",
+              "arn:aws:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:ridenow-${Environment}-driver-db-cpu","arn:aws:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:ridenow-${Environment}-driver-db-free-storage",
+              "arn:aws:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:ridenow-${Environment}-trip-db-cpu","arn:aws:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:ridenow-${Environment}-trip-db-free-storage",
+              "arn:aws:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:ridenow-${Environment}-payment-db-cpu","arn:aws:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:ridenow-${Environment}-payment-db-free-storage",
+              "arn:aws:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:ridenow-${Environment}-matching-db-cpu","arn:aws:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:ridenow-${Environment}-matching-db-free-storage",
+              "arn:aws:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:ridenow-${Environment}-notification-db-cpu","arn:aws:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:ridenow-${Environment}-notification-db-free-storage"
+            - !Sub |
+              "arn:aws:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:ridenow-${Environment}-shared-db-cpu","arn:aws:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:ridenow-${Environment}-shared-db-free-storage"
+          WidgetDb: !If
+            - PerServiceOn
+            - !Sub |
+              {"type":"metric","x":0,"y":10,"width":12,"height":6,"properties":{"title":"RDS CPUUtilization","view":"timeSeries","region":"${AWS::Region}","stat":"Average","period":300,"metrics":[
+              ["AWS/RDS","CPUUtilization","DBInstanceIdentifier","ridenow-${Environment}-user-db",{"label":"user"}],
+              ["AWS/RDS","CPUUtilization","DBInstanceIdentifier","ridenow-${Environment}-driver-db",{"label":"driver"}],
+              ["AWS/RDS","CPUUtilization","DBInstanceIdentifier","ridenow-${Environment}-trip-db",{"label":"trip"}],
+              ["AWS/RDS","CPUUtilization","DBInstanceIdentifier","ridenow-${Environment}-payment-db",{"label":"payment"}],
+              ["AWS/RDS","CPUUtilization","DBInstanceIdentifier","ridenow-${Environment}-matching-db",{"label":"matching"}],
+              ["AWS/RDS","CPUUtilization","DBInstanceIdentifier","ridenow-${Environment}-notification-db",{"label":"notification"}]]}},
+            - !Sub |
+              {"type":"metric","x":0,"y":10,"width":12,"height":6,"properties":{"title":"RDS CPUUtilization (shared)","view":"timeSeries","region":"${AWS::Region}","stat":"Average","period":300,"metrics":[
+              ["AWS/RDS","CPUUtilization","DBInstanceIdentifier","ridenow-${Environment}-shared-db",{"label":"shared"}]]}},
           AlarmMessaging: !If
             - MessagingOn
             - !Sub |

@@ -21,6 +21,20 @@ Parameters:
     Default: 14
     AllowedValues: [1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288, 3653]
     Description: Retention in days for the EKS control plane log group.
+  WorkloadAzMode:
+    Type: String
+    Default: all
+    AllowedValues: [all, primary]
+    Description: all places Fargate profiles on both private subnets; primary uses only the primary private subnet.
+  ControlPlaneLogProfile:
+    Type: String
+    Default: full
+    AllowedValues: [full, minimal]
+    Description: full enables all five control plane log types; minimal enables only api and audit.
+
+Conditions:
+  WorkloadPrimary: !Equals [!Ref WorkloadAzMode, primary]
+  LogsMinimal: !Equals [!Ref ControlPlaneLogProfile, minimal]
 
 Resources:
   # ---- KMS key for Kubernetes secrets envelope encryption ------------------
@@ -55,12 +69,15 @@ Resources:
       Version: !Ref KubernetesVersion
       Logging:
         ClusterLogging:
-          EnabledTypes:
-            - Type: api
-            - Type: audit
-            - Type: authenticator
-            - Type: controllerManager
-            - Type: scheduler
+          EnabledTypes: !If
+            - LogsMinimal
+            - - Type: api
+              - Type: audit
+            - - Type: api
+              - Type: audit
+              - Type: authenticator
+              - Type: controllerManager
+              - Type: scheduler
       RoleArn: !ImportValue
         Fn::Sub: "ridenow-${Environment}-iam-ClusterRoleArn"
       ResourcesVpcConfig:
@@ -104,10 +121,14 @@ Resources:
       FargateProfileName: !Sub "ridenow-${Environment}-system"
       PodExecutionRoleArn: !ImportValue
         Fn::Sub: "ridenow-${Environment}-iam-FargatePodExecutionRoleArn"
-      Subnets: !Split
-        - ","
-        - !ImportValue
-          Fn::Sub: "ridenow-${Environment}-network-PrivateSubnetIds"
+      Subnets: !If
+        - WorkloadPrimary
+        - - !ImportValue
+            Fn::Sub: "ridenow-${Environment}-network-PrimaryPrivateSubnetId"
+        - !Split
+          - ","
+          - !ImportValue
+            Fn::Sub: "ridenow-${Environment}-network-PrivateSubnetIds"
       Selectors:
         - Namespace: kube-system
         - Namespace: external-secrets
@@ -121,10 +142,14 @@ Resources:
       FargateProfileName: !Sub "ridenow-${Environment}-app"
       PodExecutionRoleArn: !ImportValue
         Fn::Sub: "ridenow-${Environment}-iam-FargatePodExecutionRoleArn"
-      Subnets: !Split
-        - ","
-        - !ImportValue
-          Fn::Sub: "ridenow-${Environment}-network-PrivateSubnetIds"
+      Subnets: !If
+        - WorkloadPrimary
+        - - !ImportValue
+            Fn::Sub: "ridenow-${Environment}-network-PrimaryPrivateSubnetId"
+        - !Split
+          - ","
+          - !ImportValue
+            Fn::Sub: "ridenow-${Environment}-network-PrivateSubnetIds"
       Selectors:
         - Namespace: ridenow
 
@@ -137,10 +162,14 @@ Resources:
       FargateProfileName: !Sub "ridenow-${Environment}-observability"
       PodExecutionRoleArn: !ImportValue
         Fn::Sub: "ridenow-${Environment}-iam-FargatePodExecutionRoleArn"
-      Subnets: !Split
-        - ","
-        - !ImportValue
-          Fn::Sub: "ridenow-${Environment}-network-PrivateSubnetIds"
+      Subnets: !If
+        - WorkloadPrimary
+        - - !ImportValue
+            Fn::Sub: "ridenow-${Environment}-network-PrimaryPrivateSubnetId"
+        - !Split
+          - ","
+          - !ImportValue
+            Fn::Sub: "ridenow-${Environment}-network-PrivateSubnetIds"
       Selectors:
         - Namespace: aws-observability
 

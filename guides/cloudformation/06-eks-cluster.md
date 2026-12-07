@@ -8,9 +8,12 @@ Creates a KMS key, the EKS cluster `ridenow-prod` and three Fargate profiles of 
 |---|---|---|
 | `ClusterKmsKey` | KMS key | alias `ridenow-prod-eks-secrets`, description `ridenow-prod EKS secrets encryption key` |
 | `Cluster` | EKS cluster | `ridenow-prod` (Kubernetes `1.31`) |
+| `ClusterLogGroup` | CloudWatch Logs log group | `/aws/eks/ridenow-prod/cluster` (retention from `LogRetentionDays`) |
 | `SystemFargateProfile` | EKS Fargate profile | `ridenow-prod-system` |
 | `AppFargateProfile` | EKS Fargate profile | `ridenow-prod-app` |
 | `ObservabilityFargateProfile` | EKS Fargate profile | `ridenow-prod-observability` |
+
+Two template parameters change what is created, both off by default in `prod.json`: `WorkloadAzMode=primary` puts the three Fargate profiles on `ridenow-prod-private-1` only, and `ControlPlaneLogProfile=minimal` enables only the `api` and `audit` log types. Both belong to the low-cost profile, described in `guides/low-cost-profile.md`.
 
 ## Depends on
 
@@ -22,6 +25,7 @@ Copy each value below from the console before you start. The first five are used
 | Cluster role ARN | [01-iam.md](./01-iam.md) | **IAM -> Roles** -> `ridenow-prod-eks-cluster-role` -> copy **ARN** |
 | Fargate pod execution role ARN | [01-iam.md](./01-iam.md) | **IAM -> Roles** -> `ridenow-prod-eks-fargate-pod-execution-role` -> copy **ARN** |
 | Private subnets `ridenow-prod-private-1` and `ridenow-prod-private-2` | [02-network.md](./02-network.md) | **VPC -> Subnets**, search `ridenow-prod-private`, copy both **Subnet ID** values (`subnet-...`) |
+| Primary private subnet (`network-PrimaryPrivateSubnetId`, only when `WorkloadAzMode=primary`) | [02-network.md](./02-network.md) | **VPC -> Subnets**, `ridenow-prod-private-1`, copy **Subnet ID** (`subnet-...`). The Fargate profiles then use only this subnet. |
 | Cluster security group `ridenow-prod-cluster-sg` | [02-network.md](./02-network.md) | **VPC -> Security groups**, search `ridenow-prod-cluster-sg`, copy **Security group ID** (`sg-...`) |
 | VPC `ridenow-prod-vpc` | [02-network.md](./02-network.md) | **VPC -> Your VPCs**, search `ridenow-prod-vpc`, copy **VPC ID** (`vpc-...`) |
 | Database security group `ridenow-prod-db-sg` | [02-network.md](./02-network.md) | **VPC -> Security groups**, search `ridenow-prod-db-sg` (used in Post-Deploy step 6) |

@@ -36,6 +36,11 @@ Parameters:
     Default: cache.t4g.micro
     Description: ElastiCache node type (sized per environment).
 
+  RedisNodeCount:
+    Type: Number
+    AllowedValues: [1, 2]
+    Default: 2
+    Description: Redis nodes. 2 = primary plus replica with failover and Multi-AZ, 1 = single node in the first AZ.
   MaxReceiveCount:
     Type: Number
     Default: 5
@@ -45,6 +50,7 @@ Parameters:
 Conditions:
   MessagingOn: !Equals [!Ref EnableMessaging, "true"]
   RedisOn: !Equals [!Ref EnableRedis, "true"]
+  RedisReplicated: !Equals [!Ref RedisNodeCount, 2]
 
 Resources:
   # ---- SNS: the one RideNow topic -------------------------------------------
@@ -287,9 +293,13 @@ Resources:
       EngineVersion: "8.0"
       CacheParameterGroupName: default.valkey8
       CacheNodeType: !Ref RedisNodeType
-      NumCacheClusters: 2
-      AutomaticFailoverEnabled: true
-      MultiAZEnabled: true
+      NumCacheClusters: !Ref RedisNodeCount
+      AutomaticFailoverEnabled: !If [RedisReplicated, true, false]
+      MultiAZEnabled: !If [RedisReplicated, true, false]
+      PreferredCacheClusterAZs: !If
+        - RedisReplicated
+        - !Ref AWS::NoValue
+        - [!Select [0, !GetAZs ""]]
       CacheSubnetGroupName: !Ref RedisSubnetGroup
       SecurityGroupIds:
         - !Ref RedisSecurityGroup

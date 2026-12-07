@@ -1,0 +1,69 @@
+﻿{
+    "profile":  "low-cost",
+    "01-iam":  {
+                   "Environment":  "prod"
+               },
+    "02-network":  {
+                       "Environment":  "prod",
+                       "VpcCidr":  "10.30.0.0/16",
+                       "NatMode":  "single"
+                   },
+    "03-ecr":  {
+                   "Environment":  "prod",
+                   "MaxImageCount":  "50",
+                   "UntaggedExpireDays":  "14"
+               },
+    "04-data":  {
+                    "Environment":  "prod",
+                    "DbInstanceClass":  "db.t4g.micro",
+                    "DbAllocatedStorage":  "20",
+                    "MultiAz":  "false",
+                    "BackupRetentionDays":  "7",
+                    "DeletionProtection":  "false",
+                    "EngineVersion":  "17",
+                    "DbTopology":  "shared",
+                    "SharedDbInstanceClass":  "db.t4g.micro",
+                    "SharedDbAllocatedStorage":  "20"
+                },
+    "05-messaging":  {
+                         "Environment":  "prod",
+                         "EnableMessaging":  "true",
+                         "EnableRedis":  "true",
+                         "RedisNodeType":  "cache.t4g.micro",
+                         "RedisNodeCount":  "1"
+                     },
+    "06-eks-cluster":  {
+                           "Environment":  "prod",
+                           "KubernetesVersion":  "1.31",
+                           "LogRetentionDays":  "7",
+                           "WorkloadAzMode":  "primary",
+                           "ControlPlaneLogProfile":  "minimal"
+                       },
+    "07-eks-addons":  {
+                          "Environment":  "prod",
+                          "EnableAddons":  "true",
+                          "OidcProviderId":  ""
+                      },
+    "08-frontend":  {
+                        "Environment":  "prod",
+                        "AlbDnsName":  "",
+                        "GithubRepo":  "alixblu/RideNow",
+                        "GithubOidcProviderArn":  "arn:aws:iam::873716897107:oidc-provider/token.actions.githubusercontent.com",
+                        "GithubSubjectPrefix":  "repo:alixblu@151592925/RideNow@1379299485"
+                    },
+    "09-observability":  {
+                             "Environment":  "prod",
+                             "EnableMessaging":  "true",
+                             "EnableRedis":  "true",
+                             "AlarmEmail":  "",
+                             "LogRetentionDays":  "7",
+                             "AlbFullName":  "",
+                             "DbTopology":  "shared"
+                         },
+    "k8s":  {
+                "replicas":  1,
+                "hpaMin":  1,
+                "hpaMax":  2,
+                "pdbMinAvailable":  0
+            }
+}

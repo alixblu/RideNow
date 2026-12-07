@@ -1,0 +1,1 @@
+{"Changes":[{"Type":"Resource","ResourceChange":{"Action":"Add","LogicalResourceId":"Distribution","ResourceType":"AWS::CloudFront::Distribution","Replacement":"N/A"}}],"ChangeSetName":"ridenow-albrepoint-1","StackName":"ridenow-prod-08-frontend","Status":"CREATE_COMPLETE","ExecutionStatus":"AVAILABLE"}

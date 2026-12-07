@@ -9,9 +9,11 @@
 #   3. CoreDNS on the kube-system Fargate profile
 #   4. AWS Load Balancer Controller (Helm) + its IAM policy (alb-controller-policy.sh)
 #   5. External Secrets Operator (Helm, webhook on 9443) + KMS grant for its role
-#   6. namespace + Fargate log router config (01-aws-logging.yaml) + ExternalSecrets (waits until all six DB secrets are synced)
+#   6. namespace + Fargate log router config (01-aws-logging.yaml) + ExternalSecrets (waits until all six DB secrets are synced);
+#      when DbTopology is shared, also the database bootstrap Job (12-db-bootstrap.yaml)
 #   7. the ADOT Collector (15-adot-collector.yaml, tag ADOT_COLLECTOR_TAG, default v0.51.0),
 #      then the seven service manifests rendered from stack exports, then the Ingress
+#   (--phase prepare stops after the bootstrap Job in step 6; --phase services runs steps 7 and 8 only.)
 #   8. waits for the ALB to answer, port-forwards matching-service, runs scripts/api-test.ps1,
 #      then checks X-Ray for trip-service traces (PASS/FAIL printed, exit code unaffected)
 #
@@ -30,6 +32,11 @@
 #   --tag TAG          image tag for all seven services (required)
 #   --skip-stacks      skip step 1 (stacks already deployed)
 #   --skip-test        stop after step 7
+#   --skip-api-test    same as --skip-test (also SKIP_API_TEST=1 in the environment, used by the switch)
+#   --params FILE      parameter file (default iac/params/<env>.json); a .k8s block scales replicas,
+#                      HPA bounds and the ADOT PDB when rendering the manifests
+#   --phase PHASE      prepare | services | all (default all). prepare stops after the namespace,
+#                      ExternalSecrets and the bootstrap Job; services runs steps 7 and 8
 #   --app-origin URL   browser origin realtime-gateway allows for SSE (default http://localhost:5173)
 #   --yes              do not ask for confirmation
 #
@@ -42,6 +49,9 @@ shift || true
 TAG=""
 SKIP_STACKS=0
 SKIP_TEST=0
+SKIP_API_TEST="${SKIP_API_TEST:-0}"
+PARAMS_ARG=""
+PHASE=all
 YES=0
 APP_ORIGIN="http://localhost:5173"
 
@@ -56,12 +66,20 @@ while [[ $# -gt 0 ]]; do
     --tag) TAG="${2:-}"; shift 2 ;;
     --skip-stacks) SKIP_STACKS=1; shift ;;
     --skip-test) SKIP_TEST=1; shift ;;
+    --skip-api-test) SKIP_API_TEST=1; shift ;;
+    --params) PARAMS_ARG="${2:-}"; shift 2 ;;
+    --phase) PHASE="${2:-}"; shift 2 ;;
     --app-origin) APP_ORIGIN="${2:-}"; shift 2 ;;
     --yes) YES=1; shift ;;
     *) usage ;;
   esac
 done
 [[ -n "${TAG}" ]] || { echo "ERROR: --tag is required" >&2; usage; }
+[[ "${PHASE}" =~ ^(prepare|services|all)$ ]] || { echo "ERROR: --phase must be prepare, services or all" >&2; usage; }
+[[ "${SKIP_API_TEST}" == "1" ]] && SKIP_TEST=1
+DO_PREPARE=0; DO_SERVICES=0
+[[ "${PHASE}" != services ]] && DO_PREPARE=1
+[[ "${PHASE}" != prepare ]] && DO_SERVICES=1
 
 export AWS_REGION="${AWS_REGION:-ap-southeast-1}"
 export AWS_DEFAULT_REGION="${AWS_REGION}"
@@ -79,6 +97,8 @@ ADOT_COLLECTOR_TAG="${ADOT_COLLECTOR_TAG:-v0.51.0}"
 PF_PID=""
 trap '[[ -n "${PF_PID}" ]] && kill "${PF_PID}" 2>/dev/null || true' EXIT
 
+PARAMS_FILE="${PARAMS_ARG:-iac/params/${ENV}.json}"
+[[ -f "${PARAMS_FILE}" ]] || { echo "ERROR: missing params file ${PARAMS_FILE}" >&2; exit 1; }
 for tool in aws kubectl helm jq curl sed; do
   command -v "${tool}" >/dev/null || { echo "ERROR: ${tool} is required" >&2; exit 1; }
 done
@@ -95,9 +115,22 @@ need_exp() {
 }
 
 ACCOUNT_ID="$(aws sts get-caller-identity --query Account --output text)" || die "AWS credentials are not working (aws sts get-caller-identity failed)"
+DB_TOPOLOGY="$(jq -r '.["04-data"].DbTopology // "per-service"' "${PARAMS_FILE}" | tr -d '\r')"
+K8S_SEDS=()
+if [[ "$(jq -r 'has("k8s")' "${PARAMS_FILE}" | tr -d '\r')" == "true" ]]; then
+  k8s_val() { jq -r --arg k "$1" '.k8s[$k] // empty' "${PARAMS_FILE}" | tr -d '\r'; }
+  for pair in replicas:replicas hpaMin:minReplicas hpaMax:maxReplicas pdbMinAvailable:minAvailable; do
+    key="${pair%%:*}"; field="${pair##*:}"; val="$(k8s_val "${key}")"
+    [[ "${val}" =~ ^[0-9]+$ ]] || die "${PARAMS_FILE}: .k8s.${key} must be a non-negative integer (got '${val}')"
+    K8S_SEDS+=(-e "s|^  ${field}: [0-9]+\$|  ${field}: ${val}|")
+  done
+fi
 echo "== RideNow deploy and test"
 echo "   environment : ${ENV}  (cluster ${CLUSTER}, region ${AWS_REGION}, account ${ACCOUNT_ID})"
 echo "   image tag   : ${TAG}"
+echo "   phase       : ${PHASE}"
+echo "   params      : ${PARAMS_FILE}"
+echo "   db topology : ${DB_TOPOLOGY}$([[ ${#K8S_SEDS[@]} -gt 0 ]] && echo ', k8s scaling from params')"
 echo "   stacks      : $([[ ${SKIP_STACKS} -eq 1 ]] && echo skipped || echo 'deploy.sh --apply --parallel')"
 echo "   api test    : $([[ ${SKIP_TEST} -eq 1 ]] && echo skipped || echo scripts/api-test.ps1)"
 if [[ ${YES} -ne 1 ]]; then
@@ -107,9 +140,9 @@ if [[ ${YES} -ne 1 ]]; then
 fi
 
 # ---------------------------------------------------------------------------
-if [[ ${SKIP_STACKS} -eq 0 ]]; then
+if [[ ${SKIP_STACKS} -eq 0 && ${DO_PREPARE} -eq 1 ]]; then
   step "1/8 CloudFormation stacks"
-  ./iac/scripts/deploy.sh "${ENV}" --apply --parallel
+  ./iac/scripts/deploy.sh "${ENV}" --apply --parallel --params "${PARAMS_FILE}"
 fi
 
 # ---------------------------------------------------------------------------
@@ -123,6 +156,7 @@ done
 echo "all ${#SERVICES[@]} images exist with tag ${TAG}"
 
 # ---------------------------------------------------------------------------
+if [[ ${DO_PREPARE} -eq 1 ]]; then
 step "3/8 CoreDNS on Fargate"
 if kubectl get deployment coredns -n kube-system -o jsonpath='{.spec.template.metadata.annotations}' | grep -q compute-type; then
   kubectl patch deployment coredns -n kube-system --type=json \
@@ -191,6 +225,32 @@ kubectl wait --for=condition=Ready externalsecret --all -n "${NS}" --timeout=300
   || { kubectl get externalsecret -n "${NS}"; die "database secrets did not sync (see: kubectl logs -n external-secrets deploy/external-secrets)"; }
 kubectl get externalsecret -n "${NS}"
 
+if [[ "${DB_TOPOLOGY}" == "shared" ]]; then
+  step "6b/8 database bootstrap Job (shared topology)"
+  export SHARED_DB_ENDPOINT SHARED_MASTER_SECRET_ARN
+  SHARED_DB_ENDPOINT="$(need_exp "ridenow-${ENV}-data-SharedDbEndpoint")"
+  SHARED_MASTER_SECRET_ARN="$(need_exp "ridenow-${ENV}-data-SharedDbMasterSecretArn")"
+  rendered="$(sed -e "s|<REGION>|${AWS_REGION}|g" \
+      -e "s|<SHARED_DB_ENDPOINT>|${SHARED_DB_ENDPOINT}|g" \
+      -e "s|<SHARED_MASTER_SECRET_ARN>|${SHARED_MASTER_SECRET_ARN}|g" iac/k8s/12-db-bootstrap.yaml)"
+  left="$(grep -vE '^\s*#' <<<"${rendered}" | grep -oE '<[A-Z_]+>' | sort -u | tr '\n' ' ' || true)"
+  [[ -z "${left}" ]] || die "12-db-bootstrap.yaml still has placeholders: ${left}"
+  kubectl delete job db-bootstrap -n "${NS}" --ignore-not-found --wait=true
+  kubectl apply -f - <<<"${rendered}"
+  if ! kubectl wait --for=condition=complete job/db-bootstrap -n "${NS}" --timeout=600s; then
+    echo "ERROR: the database bootstrap Job did not complete. Job logs:" >&2
+    kubectl describe job db-bootstrap -n "${NS}" | tail -20 >&2 || true
+    kubectl logs job/db-bootstrap -n "${NS}" --all-containers --tail=200 >&2 || true
+    die "database bootstrap failed; services were not applied"
+  fi
+  echo "database bootstrap Job completed"
+fi
+if [[ "${PHASE}" == "prepare" ]]; then
+  echo; echo "Prepare phase done (namespace, ExternalSecrets$([[ "${DB_TOPOLOGY}" == shared ]] && echo ', bootstrap Job')). Services not applied."
+  exit 0
+fi
+fi
+
 # ---------------------------------------------------------------------------
 step "7/8 services and Ingress"
 declare -A V=(
@@ -215,10 +275,18 @@ declare -A V=(
 )
 SED_ARGS=()
 for k in "${!V[@]}"; do SED_ARGS+=(-e "s|<${k}>|${V[$k]}|g"); done
-
+# Placeholders first, then the optional .k8s scaling transform (replicas, HPA bounds, ADOT
+# minAvailable only), then the leftover-placeholder check in the callers.
+render_manifest() {
+  if [[ ${#K8S_SEDS[@]} -gt 0 ]]; then
+    sed "${SED_ARGS[@]}" "iac/k8s/$1.yaml" | sed -E "${K8S_SEDS[@]}"
+  else
+    sed "${SED_ARGS[@]}" "iac/k8s/$1.yaml"
+  fi
+}
 render_and_apply() {
   local m="$1" rendered left
-  rendered="$(sed "${SED_ARGS[@]}" "iac/k8s/${m}.yaml")"
+  rendered="$(render_manifest "${m}")"
   left="$(grep -vE '^\s*#' <<<"${rendered}" | grep -oE '<[A-Z_]+>' | sort -u | tr '\n' ' ' || true)"
   [[ -z "${left}" ]] || die "${m}.yaml still has placeholders: ${left}"
   echo "-- ${m}"
@@ -230,11 +298,7 @@ render_and_apply 15-adot-collector
 kubectl rollout status deployment/adot-collector -n "${NS}" --timeout=600s
 
 for m in "${MANIFESTS[@]}"; do
-  rendered="$(sed "${SED_ARGS[@]}" "iac/k8s/${m}.yaml")"
-  left="$(grep -vE '^\s*#' <<<"${rendered}" | grep -oE '<[A-Z_]+>' | sort -u | tr '\n' ' ' || true)"
-  [[ -z "${left}" ]] || die "${m}.yaml still has placeholders: ${left}"
-  echo "-- ${m}"
-  kubectl apply -f - <<<"${rendered}"
+  render_and_apply "${m}"
 done
 for m in "${MANIFESTS[@]}"; do
   svc="${m#*-}"

@@ -24,6 +24,16 @@
 #   ./scripts/deploy.sh dev --apply               # real deploy, one stack at a time
 #   ./scripts/deploy.sh dev --apply --parallel    # real deploy, independent stacks together
 #   AWS_REGION=ap-southeast-1 ./scripts/deploy.sh prod --apply
+#   ./scripts/deploy.sh prod --params params/low-cost.json --apply   # low-cost profile
+#
+# --only <layer> deploys just that layer (e.g. 04-data).
+# --params <file> selects the parameter file (default params/<env>.json). Stacks are
+# looked up by layer name, so the file's profile and k8s keys are ignored here.
+#
+# Guard: an existing stack is never updated in place when its structural
+# parameters (NatMode, DbTopology, RedisNodeCount, WorkloadAzMode) differ from the
+# file. Use scripts/switch-to-low-cost.sh for that. A fresh environment deploys
+# all stacks from the file.
 #
 # Re-running is safe: a stack with no changes is skipped, so an interrupted run
 # resumes at the first unfinished stack.
@@ -39,7 +49,7 @@ APPLY=0
 PARALLEL=0
 
 usage() {
-  echo "Usage: $0 <prod> [--apply] [--parallel]" >&2
+  echo "Usage: $0 <prod> [--apply] [--parallel] [--params <file>] [--only <layer>]" >&2
   exit 1
 }
 
@@ -47,19 +57,32 @@ if [[ "${ENV}" != "prod" ]]; then
   usage
 fi
 shift
-for arg in "$@"; do
-  case "${arg}" in
+PARAMS_ARG=""
+ONLY_LAYER=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
     --apply) APPLY=1 ;;
     --parallel) PARALLEL=1 ;;
+    --params)
+      [[ $# -ge 2 ]] || usage
+      PARAMS_ARG="$2"
+      shift
+      ;;
+    --only)
+      [[ $# -ge 2 ]] || usage
+      ONLY_LAYER="$2"
+      shift
+      ;;
     *) usage ;;
   esac
+  shift
 done
 
 AWS_REGION="${AWS_REGION:-ap-southeast-1}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 IAC_DIR="$(dirname "${SCRIPT_DIR}")"
 STACKS_DIR="${IAC_DIR}/stacks"
-PARAMS_FILE="${IAC_DIR}/params/${ENV}.json"
+PARAMS_FILE="${PARAMS_ARG:-${IAC_DIR}/params/${ENV}.json}"
 
 if [[ ! -f "${PARAMS_FILE}" ]]; then
   echo "ERROR: missing params file ${PARAMS_FILE}" >&2
@@ -88,6 +111,11 @@ else
   )
 fi
 
+# --only <layer>: deploy that one layer (used by switch-to-low-cost.sh).
+if [[ -n "${ONLY_LAYER}" ]]; then
+  [[ -f "${STACKS_DIR}/${ONLY_LAYER}.yaml" ]] || { echo "ERROR: unknown layer ${ONLY_LAYER}" >&2; exit 1; }
+  PHASES=("${ONLY_LAYER}")
+fi
 echo "== RideNow IaC deploy =="
 echo "   environment : ${ENV}"
 echo "   region      : ${AWS_REGION}"
@@ -106,6 +134,44 @@ params_for() {
   ' "${PARAMS_FILE}" | tr -d '\r'
 }
 
+# Structural parameters that cannot change on a live stack: layer, parameter,
+# template default (used when the deployed stack has no such parameter).
+STRUCTURAL_PARAMS=(
+  "02-network NatMode per-az"
+  "04-data DbTopology per-service"
+  "05-messaging RedisNodeCount 2"
+  "06-eks-cluster WorkloadAzMode all"
+)
+# Refuse when an existing stack was deployed with a different structural value
+# than the params file asks for. Returns non-zero on a mismatch.
+check_structural_params() {
+  local layer="$1" stack_name="$2"
+  local entry l key default wanted deployed bad=0
+  for entry in "${STRUCTURAL_PARAMS[@]}"; do
+    read -r l key default <<<"${entry}"
+    [[ "${l}" == "${layer}" ]] || continue
+    wanted="$(jq -r --arg l "${layer}" --arg k "${key}" \
+      '.[$l][$k] // empty' "${PARAMS_FILE}" | tr -d '\r')"
+    wanted="${wanted:-${default}}"
+    deployed="$(aws cloudformation describe-stacks \
+      --region "${AWS_REGION}" \
+      --stack-name "${stack_name}" \
+      --query "Stacks[0].Parameters[?ParameterKey=='${key}'].ParameterValue | [0]" \
+      --output text 2>/dev/null | tr -d '\r' || true)"
+    if [[ -z "${deployed}" || "${deployed}" == "None" ]]; then
+      deployed="${default}"
+    fi
+    if [[ "${deployed}" != "${wanted}" ]]; then
+      echo "ERROR: ${stack_name} has ${key}=${deployed}, but ${PARAMS_FILE} asks for ${key}=${wanted}." >&2
+      bad=1
+    fi
+  done
+  if [[ ${bad} -ne 0 ]]; then
+    echo "       Structural parameters cannot change on a live stack. Use" >&2
+    echo "       scripts/switch-to-low-cost.sh to move the environment between profiles." >&2
+    return 1
+  fi
+}
 # Resolve the cluster OIDC provider id (last path segment of the issuer URL).
 # Stack 07 needs it, but it only exists after stack 06 creates the cluster, so
 # it cannot live in params/<env>.json. We look it up at deploy time.
@@ -215,6 +281,9 @@ deploy_layer() {
     cs_type="UPDATE"
   fi
 
+  if [[ "${cs_type}" == "UPDATE" ]]; then
+    check_structural_params "${layer}" "${stack_name}" || return 1
+  fi
   local cs_name
   if [[ ${APPLY} -eq 1 ]]; then
     cs_name="ridenow-apply-$(date +%s)"
